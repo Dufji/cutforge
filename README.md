@@ -1,0 +1,117 @@
+# CutForge
+
+A small desktop toolbox for video editors and Minecraft / gaming creators, built with Rust
+and Tauri v2. Everything runs on your computer.
+
+- **Audio & SFX** — a categorized library of free sound effects and music you can trim and
+  drag straight onto a Premiere Pro, DaVinci Resolve or After Effects timeline.
+- **Captions** — word-by-word captions with per-speaker colors and Minecraft skin heads,
+  exported as a transparent overlay or burned into the video.
+- **Convert** — drop a file, pick a format, convert. Hardware encoding is picked for you.
+- **Cut Pauses** — tighten dead air in podcasts and long recordings and get an editable
+  timeline back instead of a destructive render.
+
+## What's in v0.1.0
+
+| Tab | Works today | Needs |
+| :-- | :-- | :-- |
+| **Audio & SFX** | Category tabs (`All`, `Minecraft / Gaming`, `SFX`, `Music`, `Transitions`, `UI & Clicks`, `Ambience`), mood tags, search, **No Credit Needed (CC0)** filter, waveform Start/End trimming, Listen, **Drag to Timeline** (native file drag), Save File (.wav), one-click credit line for CC-BY sounds. | Nothing. Ships with an 18-sound **Starter Pack** that CutForge synthesizes on first launch (CC0). |
+| | Your own folders: indexed into SQLite, auto-categorized from folder and file names, rescanned on launch. | — |
+| | Freesound search, limited to **CC0** and **CC-BY** (NonCommercial and Sampling+ are never requested). | A free [Freesound API key](https://freesound.org/apiv2/apply), pasted into the app. |
+| | Curated open index (`catalog/index.json`), fetched from this repo. | Entries — the index starts empty; see [catalog/README.md](catalog/README.md). |
+| **Captions** | Local speech-to-text, word timings aligned to the actual speech, click-to-seek transcript, typo fixes, speaker assignment (shift-click a range), per-speaker colors, Minecraft heads from mc-heads.net, Pop / Slide Up / Plain motion with a Smoothness slider, ALL CAPS, live preview over your video. Export **transparent ProRes 4444 .mov** or **burned-in .mp4**. | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp` on macOS) and a ggml model such as `ggml-base.en.bin` from [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/tree/main). |
+| **Convert** | MP4, MOV (ProRes 422), Transparent MOV (ProRes 4444), WebM (VP9), WAV, MP3. File size limits (10 / 25 / 50 / 100 MB), re-encoding automatically if a hardware encoder overshoots. VideoToolbox / NVENC / Quick Sync / AMF are tested and picked automatically, with libx264 as the fallback. | — |
+| **Cut Pauses** | RMS analysis in Rust, Quietness Level / Shortest Pause to Cut / Keep Breath Space sliders, live before/after. Exports **.fcpxml** (DaVinci Resolve, Final Cut Pro) or **FCP7 .xml** (Premiere Pro), both pointing at your original file, or a trimmed .mp4 / .wav. | — |
+
+Not built yet: automatic speaker detection (sherpa-onnx). For now every word starts as
+Speaker 1 and you assign the other speakers yourself.
+
+## Install
+
+There is no published release yet — build from source below for now. Once releases are
+out they will be on the [Releases](https://github.com/Dufji/cutforge/releases) page;
+release builds include ffmpeg and update themselves when a new version is published.
+
+macOS release builds are not notarized. The first time, right-click CutForge.app and
+choose **Open**.
+
+## Build from source
+
+You need [Rust](https://rustup.rs), Node.js 20+, the
+[Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS, and `ffmpeg` +
+`ffprobe` on your PATH (development builds use the system ffmpeg).
+
+```bash
+npm install
+npm run tauri dev
+```
+
+Tests:
+
+```bash
+cd src-tauri && cargo test
+```
+
+End-to-end checks against real media (convert every format, cut pauses, transcribe and
+export captions, index a folder) are ignored by default:
+
+```bash
+cd src-tauri
+CUTFORGE_TEST_MEDIA=/path/to/media CUTFORGE_TEST_FOLDER=/path/to/sounds \
+  cargo test -- --ignored --nocapture
+```
+
+See the top of `src-tauri/src/media_tests.rs` for which files the media folder needs.
+
+## Project layout
+
+```text
+cutforge/
+├── .github/
+│   ├── FUNDING.yml
+│   └── workflows/            # ci.yml (tests), release.yml (signed builds + latest.json)
+├── catalog/index.json        # curated CC0 / CC-BY sound index, loaded by the app
+├── scripts/fetch-ffmpeg.sh   # downloads static ffmpeg sidecars for release builds
+├── src/                      # React 19 + TypeScript + Tailwind v4 frontend
+│   ├── components/           # Titlebar, TopNav, waveform trimmer, shared UI
+│   ├── lib/                  # typed command wrappers, caption timing, native drag
+│   └── views/                # AudioBrowserView, CaptionsView, ConvertView, PacingView
+└── src-tauri/
+    ├── binaries/             # ffmpeg / ffprobe sidecars (release builds only)
+    ├── src/
+    │   ├── commands/
+    │   │   ├── audio_library.rs  # taxonomy, Freesound, open index, SQLite folder index
+    │   │   ├── audio_slice.rs    # waveform peaks, region trim to WAV, drag icon
+    │   │   ├── transcribe.rs     # whisper.cpp, word alignment, MC head cache
+    │   │   ├── convert.rs        # format converter with hardware encoder pick
+    │   │   └── pacing.rs         # RMS pause detection, FCPXML / xmeml writer
+    │   ├── caption_render.rs     # draws caption frames and pipes them to ffmpeg
+    │   ├── starter_pack.rs       # synthesizes the CC0 Starter Pack
+    │   └── media.rs              # ffmpeg / ffprobe discovery and helpers
+    ├── tauri.conf.json
+    └── tauri.release.conf.json   # adds sidecars + updater artifacts in CI
+```
+
+## Releasing
+
+1. Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+2. Add the updater signing key to the repository secrets once:
+   `TAURI_SIGNING_PRIVATE_KEY` (contents of your private key file) and, if it has one,
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The public half is already in `tauri.conf.json`.
+3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`.
+4. The **Release** workflow builds macOS (Apple silicon + Intel), Windows and Linux into a
+   draft release with `latest.json`. Publish the draft and running copies offer the update.
+
+## Licenses
+
+CutForge is MIT licensed. Release builds bundle unmodified, GPL-licensed static builds of
+FFmpeg as separate programs ([macOS builds](https://ffmpeg.martin-riedl.de),
+[Windows / Linux builds](https://github.com/BtbN/FFmpeg-Builds), source at
+[ffmpeg.org](https://ffmpeg.org)). Sounds keep their own licenses: the Starter Pack is
+CC0, Freesound and open-index sounds are CC0 or CC-BY as shown in the app. CutForge does
+not include any Mojang / Minecraft game assets; player heads come from
+[mc-heads.net](https://mc-heads.net).
+
+## Support
+
+If CutForge saves you time, you can leave a tip at <https://gatekept.to/dufji>.
