@@ -697,6 +697,15 @@ fn commons_license(short: &str) -> Option<&'static str> {
     }
 }
 
+/// Spoken-word recordings (spoken Wikipedia articles, audiobooks, lectures) aren't sound
+/// effects or music, and they crowd the results.
+fn is_spoken_word(title: &str) -> bool {
+    let t = title.to_lowercase();
+    ["wikipedia", "spoken", "article", "audiobook", "librivox", "chapter", "lecture", "interview", "podcast", "speech", "pronunciation", "reading of", "poem"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
 /// Spoken-word pronunciation clips (Lingua Libre, "En-us-word.ogg") swamp search results.
 fn is_pronunciation(title: &str) -> bool {
     let name = title.trim_start_matches("File:");
@@ -815,7 +824,7 @@ fn commons_tracks(body: CommonsResponse, category: &str, cc0_only: bool) -> Vec<
             if !(info.mime.starts_with("audio/") || info.mime == "application/ogg") || info.mime.contains("midi") {
                 return None;
             }
-            if is_pronunciation(&p.title) || info.duration <= 0.0 || info.duration > 900.0 {
+            if is_pronunciation(&p.title) || is_spoken_word(&p.title) || info.duration <= 0.0 || info.duration > 600.0 {
                 return None;
             }
             let license = commons_license(&meta(&info, "LicenseShortName"))?;
@@ -831,7 +840,8 @@ fn commons_tracks(body: CommonsResponse, category: &str, cc0_only: bool) -> Vec<
                 .replace('_', " ");
             let artist = meta(&info, "Artist");
             let author = if artist.is_empty() { "Wikimedia Commons contributor".to_string() } else { artist.chars().take(60).collect() };
-            let (auto_cat, tags) = categorize(&title, info.duration);
+            // Length alone doesn't make a field recording "Music", so only keywords decide here.
+            let (auto_cat, tags) = categorize(&title, 0.0);
             let category = if CATEGORIES.contains(&category) { category.to_string() } else { auto_cat };
             let credit = (license == "CC-BY").then(|| {
                 format!("\"{}\" by {} — {} — {}", title, author, info.descriptionurl, meta(&info, "LicenseShortName"))
@@ -1005,6 +1015,8 @@ mod tests {
         assert!(is_pronunciation("File:De-Haus.ogg"));
         assert!(!is_pronunciation("File:Stomping machine.ogg"));
         assert!(!is_pronunciation("File:Alien technology scanning device.ogg"));
+        assert!(is_spoken_word("File:Big bang introduction article wikipedia spanish.ogg"));
+        assert!(!is_spoken_word("File:Explosion 10.ogg"));
     }
 
     #[test]
