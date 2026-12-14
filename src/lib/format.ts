@@ -45,3 +45,12 @@ export function shortPath(path: string): string {
   const home = path.match(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Z]:\\Users\\[^\\]+)/);
   return home ? "~" + path.slice(home[0].length) : path;
 }
+
+/** Seconds with one decimal, switching to m:ss.s from a minute up (e.g. 3:33.0). */
+export function formatSeconds(secs: number): string {
+  if (!isFinite(secs) || secs < 0) return "0.0s";
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  const m = Math.floor(secs / 60);
+  const rest = secs - m * 60;
+  return `${m}:${rest.toFixed(1).padStart(4, "0")}`;
+}

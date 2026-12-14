@@ -4,7 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, CATEGORIES, MOOD_TAGS, errorText, type FeedCursor, type Folder, type Track, type Waveform } from "../lib/api";
-import { formatLength, shortPath } from "../lib/format";
+import { formatLength, formatSeconds, shortPath } from "../lib/format";
 import { useNativeDrag } from "../lib/nativeDrag";
 import { useToast } from "../lib/toast";
 import { RegionCanvas } from "../components/RegionCanvas";
@@ -208,7 +208,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
       setClip(null);
       setLocalPath(null);
       setRegion([0, 1]);
-      setLoading(t.path ? "Loading..." : "Downloading...");
+      setLoading(t.path ? "Loading..." : "Preparing waveform...");
       try {
         const p = await api.ensureLocal(t);
         if (token !== selectToken.current) return;
@@ -259,6 +259,28 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
 
   const togglePlay = useCallback(() => {
     if (playing) return stopPlayback();
+    // Online sounds play straight from their link while the download for the waveform runs.
+    if ((!localPath || !wave) && selected?.url) {
+      const a = audioRef.current ?? new Audio();
+      audioRef.current = a;
+      if (a.src !== selected.url) a.src = selected.url;
+      a.currentTime = 0;
+      a.play().catch(() => {
+        toast("This sound can't be streamed. It will play once it has downloaded.");
+        stopPlayback();
+      });
+      setPlaying(true);
+      const tick = () => {
+        if (a.paused || a.ended) {
+          stopPlayback();
+          return;
+        }
+        if (a.duration > 0) setPlayhead(a.currentTime / a.duration);
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      rafRef.current = requestAnimationFrame(tick);
+      return;
+    }
     if (!localPath || !wave) return;
     const a = audioRef.current ?? new Audio();
     audioRef.current = a;
@@ -286,7 +308,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [playing, localPath, wave, region, readyClip, stopPlayback, toast]);
+  }, [playing, localPath, wave, region, readyClip, selected, stopPlayback, toast]);
 
   // Space bar = Listen / Stop.
   useEffect(() => {
@@ -462,7 +484,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
             <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={togglePlay}
-                disabled={!wave}
+                disabled={!wave && !selected?.url}
                 className="px-3 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium cursor-pointer w-16 shrink-0"
               >
                 {playing ? "Stop" : "Listen"}
@@ -473,7 +495,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
             <div className="font-mono text-xs text-zinc-400 shrink-0">
               Selected:{" "}
               <span className="text-zinc-100">
-                {startSec.toFixed(1)}s – {endSec.toFixed(1)}s ({Math.max(0, endSec - startSec).toFixed(1)}s)
+                {formatSeconds(startSec)} – {formatSeconds(endSec)} ({formatSeconds(Math.max(0, endSec - startSec))})
               </span>
             </div>
           </div>
