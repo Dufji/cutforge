@@ -26,14 +26,27 @@ and Tauri v2. Everything runs on your computer.
 Not built yet: automatic speaker detection (sherpa-onnx). For now every word starts as
 Speaker 1 and you assign the other speakers yourself.
 
-## Install
+## Download
 
-There is no published release yet — build from source below for now. Once releases are
-out they will be on the [Releases](https://github.com/Dufji/cutforge/releases) page;
-release builds include ffmpeg and update themselves when a new version is published.
+Get the latest version from **[Releases](https://github.com/Dufji/cutforge/releases/latest)**:
 
-macOS release builds are not notarized. The first time, right-click CutForge.app and
-choose **Open**.
+| System | File |
+| :-- | :-- |
+| Mac with Apple silicon (M1 and newer) | `CutForge_x.y.z_aarch64.dmg` |
+| Mac with Intel | `CutForge_x.y.z_x64.dmg` |
+| Windows | `CutForge_x.y.z_x64-setup.exe` (or the `.msi`) |
+| Linux | `CutForge_x.y.z_amd64.AppImage`, or the `.deb` / `.rpm` |
+
+Everything it needs, including ffmpeg, is inside. CutForge checks this repository for new
+versions when it starts (and every few hours while open) and offers a one-click
+**Update & Restart**. Updates are signed, so only builds from this repository are accepted.
+
+CutForge isn't signed with a paid Apple or Microsoft certificate yet, so the first launch
+needs one extra click:
+
+- **macOS:** open the app once, then go to **System Settings → Privacy & Security** and
+  click **Open Anyway**.
+- **Windows:** if SmartScreen says "Windows protected your PC", click **More info → Run anyway**.
 
 ## Build from source
 
@@ -94,17 +107,26 @@ cutforge/
 
 ## Releasing
 
-1. Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-2. Repository secrets used by the release build:
-   - `TAURI_SIGNING_PRIVATE_KEY` (required): the updater signing key. The public half is
-     already in `tauri.conf.json`. Add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if your key has one.
-   - `FREESOUND_API_KEY` (optional): a key from <https://freesound.org/apiv2/apply>, compiled
-     into the app so users can search Freesound without an account. Freesound limits a key to
-     about 2,000 searches a day across all users unless they raise it for you. Without this
-     secret the app still searches Wikimedia Commons.
-3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. The **Release** workflow builds macOS (Apple silicon + Intel), Windows and Linux into a
-   draft release with `latest.json`. Publish the draft and running copies offer the update.
+From an up-to-date `main` with everything committed:
+
+```bash
+npm run release 0.1.1
+```
+
+That bumps the version everywhere, commits, tags `v0.1.1` and pushes. The **Release**
+workflow then builds macOS (Apple silicon + Intel), Windows and Linux, signs the updates and
+publishes the GitHub Release once every platform has built. Installed copies pick it up on
+their next check. If a build fails, the release stays a draft and nobody is offered it.
+
+Repository secrets the release build uses:
+
+- `TAURI_SIGNING_PRIVATE_KEY` (required): the updater signing key. The public half is in
+  `tauri.conf.json`. Keep a backup of the private key: without it, installed copies can't
+  accept updates. Add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if your key has one.
+- `FREESOUND_API_KEY` (optional): a key from <https://freesound.org/apiv2/apply>, compiled
+  into the app so users can search Freesound without an account. Freesound limits a key to
+  about 2,000 searches a day across all users unless they raise it for you. Without this
+  secret the app still searches Wikimedia Commons.
 
 ## Licenses
 

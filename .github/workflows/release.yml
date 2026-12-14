@@ -1,8 +1,10 @@
 name: Release
 
-# Push a tag like v0.1.0 (matching the version in tauri.conf.json) to build signed
-# installers for macOS, Windows and Linux. They land in a draft GitHub Release together
-# with latest.json for the in-app updater; publish the draft to ship it.
+# `npm run release 0.1.1` bumps the version, commits and pushes a v0.1.1 tag, which starts
+# this workflow: signed installers for macOS, Windows and Linux are built into a draft
+# GitHub Release with latest.json for the in-app updater. Once every platform has built,
+# the draft is published and running copies of CutForge offer the update. If any build
+# fails, the release stays a draft and nobody is offered a half-finished update.
 on:
   push:
     tags: ["v*"]
@@ -12,7 +14,21 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          app="v$(jq -r .version src-tauri/tauri.conf.json)"
+          if [ "$app" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the app version $app in tauri.conf.json"
+            exit 1
+          fi
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -71,3 +87,13 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

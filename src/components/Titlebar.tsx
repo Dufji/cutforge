@@ -19,10 +19,15 @@ export function Titlebar({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) 
 
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
-    // Quietly ask GitHub Releases whether a newer signed build exists.
-    check()
-      .then((u) => setUpdate(u))
-      .catch(() => {});
+    // Quietly ask GitHub Releases whether a newer signed build exists: on launch, then
+    // every few hours for copies that stay open for days.
+    const look = () =>
+      check()
+        .then((u) => u && setUpdate(u))
+        .catch(() => {});
+    look();
+    const timer = window.setInterval(look, 4 * 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   async function install() {
