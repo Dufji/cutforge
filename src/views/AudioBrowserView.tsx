@@ -51,10 +51,9 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
   // Library sources
   const [local, setLocal] = useState<Track[]>([]);
   const [indexTracks, setIndexTracks] = useState<Track[]>([]);
-  const [fsTracks, setFsTracks] = useState<Track[]>([]);
-  const [fsStatus, setFsStatus] = useState<string | null>(null);
-  const [hasKey, setHasKey] = useState(false);
-  const [keyInput, setKeyInput] = useState("");
+  const [onlineTracks, setOnlineTracks] = useState<Track[]>([]);
+  const [onlineStatus, setOnlineStatus] = useState<string | null>(null);
+  const [onlineSources, setOnlineSources] = useState<string[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [indexing, setIndexing] = useState<{ done: number; total: number } | null>(null);
 
@@ -90,7 +89,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
   useEffect(() => {
     reloadLocal();
     api.openIndex().then(setIndexTracks).catch(() => {});
-    api.librarySettings().then((s) => setHasKey(s.hasFreesoundKey)).catch(() => {});
+    api.librarySettings().then((s) => setOnlineSources(s.onlineSources)).catch(() => {});
     const unChanged = listen("library-changed", () => reloadLocal());
     const unProgress = listen<{ done: number; total: number; finished: boolean }>("library-index-progress", (e) =>
       setIndexing(e.payload.finished || e.payload.total === 0 ? null : { done: e.payload.done, total: e.payload.total }),
@@ -101,50 +100,45 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
     };
   }, [reloadLocal]);
 
-  // Freesound runs alongside the local filter, debounced.
+  // Online sources (no account needed) are searched alongside the local list, debounced.
   useEffect(() => {
-    if (!hasKey) {
-      setFsTracks([]);
-      setFsStatus(null);
-      return;
-    }
     const q = query.trim();
-    if (!q && category === "All") {
-      setFsTracks([]);
-      setFsStatus(null);
+    if (!onlineSources.length || (!q && category === "All")) {
+      setOnlineTracks([]);
+      setOnlineStatus(null);
       return;
     }
     let stale = false;
     const id = window.setTimeout(async () => {
-      setFsStatus("Searching Freesound...");
-      try {
-        const r = await api.freesoundSearch(q, category, cc0Only);
-        if (stale) return;
-        setFsTracks(r);
-        setFsStatus(r.length ? null : "No Freesound results.");
-      } catch (e) {
-        if (!stale) setFsStatus(errorText(e));
-      }
+      setOnlineStatus("Searching online...");
+      const searches = [api.commonsSearch(q, category, cc0Only)];
+      if (onlineSources.includes("Freesound")) searches.push(api.freesoundSearch(q, category, cc0Only));
+      const results = await Promise.allSettled(searches);
+      if (stale) return;
+      const tracks = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+      const errors = results.flatMap((r) => (r.status === "rejected" ? [errorText(r.reason)] : []));
+      setOnlineTracks(tracks);
+      setOnlineStatus(errors.length ? errors[0] : tracks.length ? null : "No online results.");
     }, 450);
     return () => {
       stale = true;
       window.clearTimeout(id);
     };
-  }, [hasKey, query, category, cc0Only]);
+  }, [onlineSources, query, category, cc0Only]);
 
   const filtered = useMemo(() => {
     const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    return [...local, ...indexTracks, ...fsTracks].filter((t) => {
+    return [...local, ...indexTracks, ...onlineTracks].filter((t) => {
       if (category !== "All" && t.category !== category) return false;
       if (cc0Only && t.license === "CC-BY") return false;
       if (tags.length && !tags.some((tag) => t.tags.includes(tag))) return false;
-      if (words.length && t.source !== "Freesound") {
+      if (words.length && t.source !== "Freesound" && t.source !== "Wikimedia Commons") {
         const hay = `${t.title} ${t.tags.join(" ")} ${t.category} ${t.author}`.toLowerCase();
         if (!words.every((w) => hay.includes(w))) return false;
       }
       return true;
     });
-  }, [local, indexTracks, fsTracks, query, category, cc0Only, tags]);
+  }, [local, indexTracks, onlineTracks, query, category, cc0Only, tags]);
 
   const stopPlayback = useCallback(() => {
     audioRef.current?.pause();
@@ -216,26 +210,31 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
     if (!localPath || !wave) return;
     const a = audioRef.current ?? new Audio();
     audioRef.current = a;
-    const src = convertFileSrc(localPath);
+    // The prepared WAV of the selection plays everywhere; the original file is only a
+    // fallback while that clip is still being made (some formats, like Ogg, won't play).
+    const [r0, r1] = region;
+    const useClip = !!readyClip;
+    const src = convertFileSrc(useClip ? readyClip! : localPath);
     if (a.src !== src) a.src = src;
-    const s = region[0] * wave.duration;
-    const e = region[1] * wave.duration;
-    a.currentTime = s;
-    a.play().catch((err) => {
-      toast(errorText(err));
+    const startAt = useClip ? 0 : r0 * wave.duration;
+    const stopAt = useClip ? Infinity : r1 * wave.duration;
+    a.currentTime = startAt;
+    a.play().catch(() => {
+      toast("This file can't be previewed yet. Try again in a moment.");
       stopPlayback();
     });
     setPlaying(true);
     const tick = () => {
-      if (a.paused || a.currentTime >= e - 0.01) {
+      if (a.paused || a.ended || a.currentTime >= stopAt - 0.01) {
         stopPlayback();
         return;
       }
-      setPlayhead(a.currentTime / wave.duration);
+      const frac = useClip && a.duration > 0 ? r0 + (a.currentTime / a.duration) * (r1 - r0) : a.currentTime / wave.duration;
+      setPlayhead(frac);
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [playing, localPath, wave, region, stopPlayback, toast]);
+  }, [playing, localPath, wave, region, readyClip, stopPlayback, toast]);
 
   // Space bar = Listen / Stop.
   useEffect(() => {
@@ -288,17 +287,6 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
   async function removeFolder(id: number) {
     await api.removeFolder(id).catch((e) => toast(errorText(e)));
     reloadLocal();
-  }
-
-  async function saveKey(key: string) {
-    try {
-      await api.setFreesoundKey(key);
-      setHasKey(!!key.trim());
-      setKeyInput("");
-      toast(key.trim() ? "Freesound search is on" : "Freesound key removed");
-    } catch (e) {
-      toast(errorText(e));
-    }
   }
 
   function copyCredit(text: string) {
@@ -392,13 +380,13 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
           </table>
           {filtered.length === 0 && (
             <div className="p-6 text-center text-xs text-zinc-500">
-              {fsStatus ?? "No sounds match. Try another word or category."}
+              {onlineStatus ?? "No sounds match. Try another word or category."}
             </div>
           )}
-          {filtered.length > 0 && (fsStatus || filtered.length > MAX_ROWS) && (
+          {filtered.length > 0 && (onlineStatus || filtered.length > MAX_ROWS) && (
             <div className="px-4 py-2.5 text-[11px] text-zinc-500 border-t border-line">
               {filtered.length > MAX_ROWS ? `Showing ${MAX_ROWS} of ${filtered.length.toLocaleString()} — search to narrow it down. ` : ""}
-              {fsStatus ?? ""}
+              {onlineStatus ?? ""}
             </div>
           )}
         </div>
@@ -551,41 +539,12 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
           <SecondaryButton onClick={addFolder}>+ Add Your Own Folder</SecondaryButton>
         </div>
 
-        <div className="p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-300">Freesound</span>
-            {hasKey && (
-              <button onClick={() => saveKey("")} className="text-xs text-zinc-500 hover:text-zinc-300 cursor-pointer">
-                Remove key
-              </button>
-            )}
+        <div className="p-4 space-y-1.5">
+          <div className="text-xs font-medium text-zinc-300">Online Sounds</div>
+          <div className="text-xs text-zinc-500 leading-relaxed">
+            Searching or picking a category also looks on {onlineSources.length ? onlineSources.join(" and ") : "the web"}. No
+            account needed. Only sounds you're allowed to use in videos are shown.
           </div>
-          {hasKey ? (
-            <div className="text-xs text-zinc-500 leading-relaxed">Searches include Freesound (CC0 and CC-BY only).</div>
-          ) : (
-            <>
-              <div className="text-xs text-zinc-500 leading-relaxed">
-                Add a free Freesound API key to search their library too.{" "}
-                <button
-                  onClick={() => openUrl("https://freesound.org/apiv2/apply")}
-                  className="text-indigo-400 hover:text-indigo-300 cursor-pointer"
-                >
-                  Get a key
-                </button>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder="API key"
-                  className="flex-1 min-w-0 bg-well border border-line rounded px-2.5 py-1.5 text-xs font-mono text-zinc-200 outline-none focus:border-zinc-500"
-                />
-                <SecondaryButton className="w-auto" onClick={() => saveKey(keyInput)} disabled={!keyInput.trim()}>
-                  Save
-                </SecondaryButton>
-              </div>
-            </>
-          )}
         </div>
       </SideRail>
     </main>

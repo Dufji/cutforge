@@ -22,7 +22,7 @@ export interface Track {
   tags: string[];
   license: License;
   author: string;
-  source: "Starter Pack" | "Open Index" | "Freesound" | "Your Folder";
+  source: "Starter Pack" | "Open Index" | "Freesound" | "Wikimedia Commons" | "Your Folder";
   duration: number;
   path: string | null;
   url: string | null;
@@ -53,6 +53,7 @@ export interface FileInfo {
   height: number;
   fpsNum: number;
   fpsDen: number;
+  isImage: boolean;
 }
 
 export interface Word {
@@ -74,10 +75,11 @@ export const api = {
   addFolder: (path: string) => invoke<number>("library_add_folder", { path }),
   removeFolder: (id: number) => invoke<void>("library_remove_folder", { id }),
   openIndex: () => invoke<Track[]>("library_open_index"),
-  librarySettings: () => invoke<{ hasFreesoundKey: boolean }>("library_settings"),
-  setFreesoundKey: (key: string) => invoke<void>("set_freesound_key", { key }),
+  librarySettings: () => invoke<{ onlineSources: string[] }>("library_settings"),
   freesoundSearch: (query: string, category: string, cc0Only: boolean) =>
     invoke<Track[]>("freesound_search", { query, category, cc0Only }),
+  commonsSearch: (query: string, category: string, cc0Only: boolean) =>
+    invoke<Track[]>("commons_search", { query, category, cc0Only }),
   ensureLocal: (track: Track) => invoke<string>("library_ensure_local", { track }),
   waveform: (path: string, buckets: number) => invoke<Waveform>("waveform_peaks", { path, buckets }),
   renderRegion: (path: string, title: string, start: number, end: number, duration: number) =>

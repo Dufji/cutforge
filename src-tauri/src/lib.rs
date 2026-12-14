@@ -35,7 +35,7 @@ pub fn run() {
             let starter_dir = starter_pack::ensure(&data_dir)?;
             let db = state::open_db(&data_dir.join("library.sqlite3"))?;
             let http = reqwest::Client::builder()
-                .user_agent(concat!("CutForge/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("CutForge/", env!("CARGO_PKG_VERSION"), " (https://github.com/Dufji/cutforge)"))
                 .build()?;
 
             app.manage(AppState {
@@ -57,8 +57,8 @@ pub fn run() {
             audio_library::library_remove_folder,
             audio_library::library_open_index,
             audio_library::library_settings,
-            audio_library::set_freesound_key,
             audio_library::freesound_search,
+            audio_library::commons_search,
             audio_library::library_ensure_local,
             audio_slice::waveform_peaks,
             audio_slice::render_region,

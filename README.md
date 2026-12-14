@@ -17,10 +17,10 @@ and Tauri v2. Everything runs on your computer.
 | :-- | :-- | :-- |
 | **Audio & SFX** | Category tabs (`All`, `Minecraft / Gaming`, `SFX`, `Music`, `Transitions`, `UI & Clicks`, `Ambience`), mood tags, search, **No Credit Needed (CC0)** filter, waveform Start/End trimming, Listen, **Drag to Timeline** (native file drag), Save File (.wav), one-click credit line for CC-BY sounds. | Nothing. Ships with an 18-sound **Starter Pack** that CutForge synthesizes on first launch (CC0). |
 | | Your own folders: indexed into SQLite, auto-categorized from folder and file names, rescanned on launch. | — |
-| | Freesound search, limited to **CC0** and **CC-BY** (NonCommercial and Sampling+ are never requested). | A free [Freesound API key](https://freesound.org/apiv2/apply), pasted into the app. |
+| | Online search with **no account and no key**: [Wikimedia Commons](https://commons.wikimedia.org) (CC0, public domain and CC BY only — ShareAlike, NonCommercial and NoDerivatives are filtered out) and, in builds that include CutForge's shared key, [Freesound](https://freesound.org) (CC0 and CC BY only). | Nothing for users. |
 | | Curated open index (`catalog/index.json`), fetched from this repo. | Entries — the index starts empty; see [catalog/README.md](catalog/README.md). |
 | **Captions** | Local speech-to-text, word timings aligned to the actual speech, click-to-seek transcript, typo fixes, speaker assignment (shift-click a range), per-speaker colors, Minecraft heads from mc-heads.net, Pop / Slide Up / Plain motion with a Smoothness slider, ALL CAPS, live preview over your video. Export **transparent ProRes 4444 .mov** or **burned-in .mp4**. | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp` on macOS) and a ggml model such as `ggml-base.en.bin` from [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/tree/main). |
-| **Convert** | MP4, MOV (ProRes 422), Transparent MOV (ProRes 4444), WebM (VP9), WAV, MP3. File size limits (10 / 25 / 50 / 100 MB), re-encoding automatically if a hardware encoder overshoots. VideoToolbox / NVENC / Quick Sync / AMF are tested and picked automatically, with libx264 as the fallback. | — |
+| **Convert** | **Video:** MP4 (H.264), MP4 fast copy (no quality loss), MP4 H.265, MOV (ProRes 422), transparent MOV (ProRes 4444), WebM, MKV, AVI, animated GIF. **Audio:** MP3, WAV, M4A, FLAC, OGG, OPUS, AIFF (also pulls the sound out of videos). **Images:** PNG, JPG, WebP, GIF, BMP, TIFF, ICO, from any of those plus HEIC/HEIF and AVIF (or a frame of a video). File size limits (10 / 25 / 50 / 100 MB) with automatic re-encoding if a hardware encoder overshoots. VideoToolbox / NVENC / Quick Sync / AMF are tested and picked automatically. | — |
 | **Cut Pauses** | RMS analysis in Rust, Quietness Level / Shortest Pause to Cut / Keep Breath Space sliders, live before/after. Exports **.fcpxml** (DaVinci Resolve, Final Cut Pro) or **FCP7 .xml** (Premiere Pro), both pointing at your original file, or a trimmed .mp4 / .wav. | — |
 
 Not built yet: automatic speaker detection (sherpa-onnx). For now every word starts as
@@ -95,9 +95,13 @@ cutforge/
 ## Releasing
 
 1. Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-2. Add the updater signing key to the repository secrets once:
-   `TAURI_SIGNING_PRIVATE_KEY` (contents of your private key file) and, if it has one,
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The public half is already in `tauri.conf.json`.
+2. Repository secrets used by the release build:
+   - `TAURI_SIGNING_PRIVATE_KEY` (required): the updater signing key. The public half is
+     already in `tauri.conf.json`. Add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if your key has one.
+   - `FREESOUND_API_KEY` (optional): a key from <https://freesound.org/apiv2/apply>, compiled
+     into the app so users can search Freesound without an account. Freesound limits a key to
+     about 2,000 searches a day across all users unless they raise it for you. Without this
+     secret the app still searches Wikimedia Commons.
 3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`.
 4. The **Release** workflow builds macOS (Apple silicon + Intel), Windows and Linux into a
    draft release with `latest.json`. Publish the draft and running copies offer the update.

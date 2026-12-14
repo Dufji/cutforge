@@ -14,21 +14,61 @@ interface QueueItem {
   name: string;
   kind: string;
   size: number;
-  hasVideo: boolean;
+  input: InputKind;
   status: "ready" | "converting" | "done" | "error";
   progress: number;
   output?: string;
   error?: string;
 }
 
-const FORMATS = [
-  { value: "mp4", label: "MP4 (Video)" },
-  { value: "mov", label: "MOV (Editing Video)" },
-  { value: "mov_alpha", label: "MOV (Transparent Background)" },
-  { value: "webm", label: "WebM (Web Video)" },
-  { value: "wav", label: "WAV (Audio Only)" },
-  { value: "mp3", label: "MP3 (Small Audio)" },
+type InputKind = "video" | "audio" | "image";
+
+// Which inputs each group accepts: videos convert to anything, audio to audio, pictures to pictures.
+const GROUPS: { label: string; accepts: InputKind[]; formats: { value: string; label: string }[] }[] = [
+  {
+    label: "Video",
+    accepts: ["video"],
+    formats: [
+      { value: "mp4", label: "MP4 (Video)" },
+      { value: "mp4_fast", label: "MP4 (Fast, Same Quality)" },
+      { value: "mp4_hevc", label: "MP4 H.265 (Smaller File)" },
+      { value: "mov", label: "MOV (Editing Video)" },
+      { value: "mov_alpha", label: "MOV (Transparent Background)" },
+      { value: "webm", label: "WebM (Web Video)" },
+      { value: "mkv", label: "MKV (Keeps Every Track)" },
+      { value: "avi", label: "AVI (Older Players)" },
+      { value: "gif", label: "GIF (Animated)" },
+    ],
+  },
+  {
+    label: "Audio",
+    accepts: ["video", "audio"],
+    formats: [
+      { value: "mp3", label: "MP3 (Small Audio)" },
+      { value: "wav", label: "WAV (Full Quality)" },
+      { value: "m4a", label: "M4A (Apple / AAC)" },
+      { value: "flac", label: "FLAC (Lossless, Smaller)" },
+      { value: "ogg", label: "OGG" },
+      { value: "opus", label: "OPUS (Voice)" },
+      { value: "aiff", label: "AIFF (Apple Full Quality)" },
+    ],
+  },
+  {
+    label: "Image",
+    accepts: ["image", "video"],
+    formats: [
+      { value: "png", label: "PNG" },
+      { value: "jpg", label: "JPG" },
+      { value: "webp", label: "WebP" },
+      { value: "gif_still", label: "GIF" },
+      { value: "bmp", label: "BMP" },
+      { value: "tiff", label: "TIFF" },
+      { value: "ico", label: "ICO (Icon)" },
+    ],
+  },
 ];
+
+const SIZE_LIMITED = ["mp4", "mp4_fast", "mp4_hevc", "webm", "mp3", "m4a"];
 
 const SIZE_LIMITS = [
   { value: 0, label: "Original Quality (No Limit)" },
@@ -47,7 +87,19 @@ export default function ConvertView({ active }: { active: boolean }) {
   const [limit, setLimit] = useState(0);
   const [running, setRunning] = useState(false);
 
-  const limitApplies = format === "mp4" || format === "webm" || format === "mp3";
+  const limitApplies = SIZE_LIMITED.includes(format);
+  const kinds = new Set(items.map((i) => i.input));
+  const usable = (accepts: InputKind[]) => kinds.size === 0 || accepts.some((k) => kinds.has(k));
+
+  // If the files in the list can't use the chosen format, switch to one they can.
+  useEffect(() => {
+    const group = GROUPS.find((g) => g.formats.some((f) => f.value === format));
+    if (group && !usable(group.accepts)) {
+      const first = GROUPS.find((g) => usable(g.accepts));
+      if (first) setFormat(first.formats[0].value);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length, [...kinds].join()]);
 
   useEffect(() => {
     const unProgress = listen<{ id: string; status: QueueItem["status"]; progress: number; output?: string; error?: string }>(
@@ -83,7 +135,7 @@ export default function ConvertView({ active }: { active: boolean }) {
                   name: info.name,
                   kind: info.kind,
                   size: info.size,
-                  hasVideo: info.hasVideo,
+                  input: info.isImage ? "image" : info.hasVideo ? "video" : "audio",
                   status: "ready",
                   progress: 0,
                 },
@@ -234,10 +286,14 @@ export default function ConvertView({ active }: { active: boolean }) {
             disabled={running}
             className="w-full bg-well border border-line rounded-md px-3 py-2 text-xs text-zinc-100 font-medium outline-none"
           >
-            {FORMATS.map((f) => (
-              <option key={f.value} value={f.value}>
-                {f.label}
-              </option>
+            {GROUPS.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.formats.map((f) => (
+                  <option key={f.value} value={f.value} disabled={!usable(g.accepts)}>
+                    {f.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
@@ -258,7 +314,9 @@ export default function ConvertView({ active }: { active: boolean }) {
               ))}
             </select>
           </div>
-          <div className="text-xs text-zinc-500 leading-relaxed">New files are saved next to the originals.</div>
+          <div className="text-xs text-zinc-500 leading-relaxed">
+            Video, audio and pictures (including iPhone HEIC photos). New files are saved next to the originals.
+          </div>
         </div>
       </SideRail>
     </main>

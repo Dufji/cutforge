@@ -3,7 +3,9 @@
 //! Four sources feed one list:
 //! * the synthesized CutForge Starter Pack (CC0, always available),
 //! * the curated open index (`catalog/index.json` in the GitHub repo),
-//! * Freesound search (needs the user's own free API key), restricted to CC0 and CC-BY,
+//! * Wikimedia Commons search (no account or key), restricted to CC0, public domain and CC BY,
+//! * Freesound search with the app's own key baked in at build time (users never need one),
+//!   restricted to CC0 and CC-BY,
 //! * folders the user links on disk, indexed into SQLite and auto-categorized.
 
 use std::collections::HashMap;
@@ -30,9 +32,16 @@ pub const CATEGORIES: [&str; 6] = [
 const OPEN_INDEX_URL: &str = "https://raw.githubusercontent.com/Dufji/cutforge/main/catalog/index.json";
 const BUNDLED_INDEX: &str = include_str!("../../../catalog/index.json");
 const FREESOUND_SEARCH: &str = "https://freesound.org/apiv2/search/";
+const COMMONS_API: &str = "https://commons.wikimedia.org/w/api.php";
 
-const AUDIO_EXTENSIONS: [&str; 11] = [
-    "wav", "mp3", "ogg", "oga", "flac", "m4a", "aac", "aif", "aiff", "opus", "caf",
+/// CutForge's own Freesound key, supplied by the release build (`FREESOUND_API_KEY`).
+/// Builds without it simply skip Freesound.
+fn freesound_key() -> Option<&'static str> {
+    option_env!("FREESOUND_API_KEY").map(str::trim).filter(|k| !k.is_empty())
+}
+
+const AUDIO_EXTENSIONS: [&str; 12] = [
+    "wav", "mp3", "ogg", "oga", "flac", "m4a", "aac", "aif", "aiff", "opus", "caf", "webm",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +54,7 @@ pub struct Track {
     /// "CC0", "CC-BY" or "Own" (a file from the user's own folder).
     pub license: String,
     pub author: String,
-    /// "Starter Pack", "Open Index", "Freesound" or "Your Folder".
+    /// "Starter Pack", "Open Index", "Freesound", "Wikimedia Commons" or "Your Folder".
     pub source: String,
     pub duration: f64,
     pub path: Option<String>,
@@ -565,7 +574,7 @@ pub async fn freesound_search(
     category: String,
     cc0_only: bool,
 ) -> Result<Vec<Track>, String> {
-    let Some(key) = state.setting("freesound_key") else {
+    let Some(key) = freesound_key() else {
         return Ok(Vec::new());
     };
 
@@ -589,7 +598,7 @@ pub async fn freesound_search(
             ("fields", "id,name,tags,username,license,duration,previews"),
             ("page_size", "60"),
             ("sort", "score"),
-            ("token", key.as_str()),
+            ("token", key),
         ])
         .timeout(Duration::from_secs(15))
         .send()
@@ -597,7 +606,10 @@ pub async fn freesound_search(
         .map_err(|e| format!("Freesound did not respond: {e}"))?;
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Freesound rejected the API key. Check it under Sources.".into());
+        return Err("Freesound search is unavailable right now.".into());
+    }
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err("Freesound is busy right now. Try again in a minute.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("Freesound search failed ({}).", resp.status()));
@@ -650,21 +662,259 @@ pub async fn freesound_search(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySettings {
-    pub has_freesound_key: bool,
+    /// Online search sources this build can use.
+    pub online_sources: Vec<&'static str>,
 }
 
 #[tauri::command]
-pub fn library_settings(state: State<'_, AppState>) -> LibrarySettings {
-    LibrarySettings { has_freesound_key: state.setting("freesound_key").is_some() }
-}
-
-#[tauri::command]
-pub fn set_freesound_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
-    let key = key.trim();
-    if !key.is_empty() && !key.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("That does not look like a Freesound API key.".into());
+pub fn library_settings() -> LibrarySettings {
+    let mut online_sources = vec!["Wikimedia Commons"];
+    if freesound_key().is_some() {
+        online_sources.push("Freesound");
     }
-    state.set_setting("freesound_key", key)
+    LibrarySettings { online_sources }
+}
+
+// ---------------------------------------------------------------------------
+// Wikimedia Commons (no account, no key)
+// ---------------------------------------------------------------------------
+
+/// Licenses that are safe in a monetized video, from Commons' short license names.
+/// ShareAlike, NonCommercial, NoDerivatives, GFDL and the like are all refused.
+fn commons_license(short: &str) -> Option<&'static str> {
+    let l = short.trim().to_ascii_lowercase();
+    let unsafe_terms = ["sa", "nc", "nd", "gfdl", "gpl", "fal", "art libre", "copyrighted", "fair use"];
+    let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if unsafe_terms.iter().any(|t| if t.contains(' ') { l.contains(t) } else { words.contains(t) }) {
+        return None;
+    }
+    if l == "cc0" || l.starts_with("cc0 ") || l.contains("public domain") || l == "pd" || l.starts_with("pd-") || l.starts_with("pd ") {
+        Some("CC0")
+    } else if l.starts_with("cc by") || l.starts_with("cc-by") {
+        Some("CC-BY")
+    } else {
+        None
+    }
+}
+
+/// Spoken-word pronunciation clips (Lingua Libre, "En-us-word.ogg") swamp search results.
+fn is_pronunciation(title: &str) -> bool {
+    let name = title.trim_start_matches("File:");
+    if name.starts_with("LL-") {
+        return true;
+    }
+    let mut parts = name.splitn(3, '-');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(a), Some(b), Some(rest)) => {
+            a.len() <= 3 && a.chars().all(|c| c.is_ascii_alphabetic()) && b.len() <= 4 && !rest.contains(' ')
+        }
+        (Some(a), Some(rest), None) => a.len() <= 3 && a.chars().all(|c| c.is_ascii_alphabetic()) && !rest.contains(' ') && rest.len() < 24,
+        _ => false,
+    }
+}
+
+fn strip_html(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").replace("&amp;", "&").replace("&#039;", "'").replace("&quot;", "\"")
+}
+
+fn commons_query(query: &str, category: &str) -> String {
+    let hint = match category {
+        // Single words: long OR-queries make Commons' search back off with "too busy".
+        "Minecraft / Gaming" => "chiptune",
+        "SFX" => "sound effect",
+        "Music" => "music",
+        "Transitions" => "whoosh",
+        "UI & Clicks" => "click",
+        "Ambience" => "ambient",
+        _ => "",
+    };
+    let q = query.trim();
+    let text = match (q.is_empty(), hint.is_empty()) {
+        (false, _) => q.to_string(),
+        (true, false) => hint.to_string(),
+        (true, true) => "sound effect".to_string(),
+    };
+    format!("{text} filetype:audio")
+}
+
+#[derive(Deserialize)]
+struct CommonsResponse {
+    query: Option<CommonsQuery>,
+    error: Option<CommonsError>,
+}
+
+#[derive(Deserialize)]
+struct CommonsError {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    info: String,
+}
+
+#[derive(Deserialize)]
+struct CommonsQuery {
+    #[serde(default)]
+    pages: Vec<CommonsPage>,
+}
+
+#[derive(Deserialize)]
+struct CommonsPage {
+    title: String,
+    #[serde(default)]
+    index: i64,
+    #[serde(default)]
+    imageinfo: Vec<CommonsInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+struct CommonsInfo {
+    url: String,
+    descriptionurl: String,
+    #[serde(default)]
+    mime: String,
+    #[serde(default)]
+    duration: f64,
+    #[serde(default)]
+    extmetadata: HashMap<String, CommonsMeta>,
+}
+
+#[derive(Deserialize)]
+struct CommonsMeta {
+    #[serde(default)]
+    value: serde_json::Value,
+}
+
+fn meta(info: &CommonsInfo, key: &str) -> String {
+    info.extmetadata
+        .get(key)
+        .map(|m| match &m.value {
+            serde_json::Value::String(s) => strip_html(s),
+            other => other.to_string(),
+        })
+        .unwrap_or_default()
+}
+
+fn commons_tracks(body: CommonsResponse, category: &str, cc0_only: bool) -> Vec<Track> {
+    let mut pages = body.query.map(|q| q.pages).unwrap_or_default();
+    pages.sort_by_key(|p| p.index);
+    pages
+        .into_iter()
+        .filter_map(|p| {
+            let info = p.imageinfo.into_iter().next()?;
+            if !(info.mime.starts_with("audio/") || info.mime == "application/ogg") || info.mime.contains("midi") {
+                return None;
+            }
+            if is_pronunciation(&p.title) || info.duration <= 0.0 || info.duration > 900.0 {
+                return None;
+            }
+            let license = commons_license(&meta(&info, "LicenseShortName"))?;
+            if cc0_only && license != "CC0" {
+                return None;
+            }
+            let title = p
+                .title
+                .trim_start_matches("File:")
+                .rsplit_once('.')
+                .map(|(t, _)| t.to_string())
+                .unwrap_or_else(|| p.title.clone())
+                .replace('_', " ");
+            let artist = meta(&info, "Artist");
+            let author = if artist.is_empty() { "Wikimedia Commons contributor".to_string() } else { artist.chars().take(60).collect() };
+            let (auto_cat, tags) = categorize(&title, info.duration);
+            let category = if CATEGORIES.contains(&category) { category.to_string() } else { auto_cat };
+            let credit = (license == "CC-BY").then(|| {
+                format!("\"{}\" by {} — {} — {}", title, author, info.descriptionurl, meta(&info, "LicenseShortName"))
+            });
+            Some(Track {
+                id: format!("commons:{}", p.title.trim_start_matches("File:")),
+                title,
+                category,
+                tags,
+                license: license.into(),
+                author,
+                source: "Wikimedia Commons".into(),
+                duration: info.duration,
+                path: None,
+                url: Some(info.url),
+                source_url: Some(info.descriptionurl),
+                credit,
+            })
+        })
+        .collect()
+}
+
+/// Recent Commons results, so flipping between categories doesn't re-query the API.
+static COMMONS_CACHE: Mutex<Vec<(String, Vec<Track>)>> = Mutex::new(Vec::new());
+
+#[tauri::command]
+pub async fn commons_search(
+    state: State<'_, AppState>,
+    query: String,
+    category: String,
+    cc0_only: bool,
+) -> Result<Vec<Track>, String> {
+    let key = format!("{}|{}|{}", query.trim().to_lowercase(), category, cc0_only);
+    if let Some((_, hit)) = COMMONS_CACHE.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == key).cloned()) {
+        return Ok(hit);
+    }
+    let search = commons_query(&query, &category);
+    for attempt in 0..2 {
+        let resp = state
+            .http
+            .get(COMMONS_API)
+            .query(&[
+                ("action", "query"),
+                ("format", "json"),
+                ("formatversion", "2"),
+                ("generator", "search"),
+                ("gsrsearch", search.as_str()),
+                ("gsrnamespace", "6"),
+                ("gsrlimit", "50"),
+                ("prop", "imageinfo"),
+                ("iiprop", "url|size|mime|extmetadata"),
+                ("iiextmetadatafilter", "LicenseShortName|Artist"),
+            ])
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| format!("Wikimedia Commons did not respond: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Wikimedia Commons search failed ({}).", resp.status()));
+        }
+        let mut body: CommonsResponse = resp.json().await.map_err(|e| format!("Unexpected Commons reply: {e}"))?;
+        if let Some(err) = body.error.take() {
+            // Commons sheds load with "too busy"; one quiet retry usually gets through.
+            if err.code.contains("too-busy") && attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                continue;
+            }
+            return Err(if err.code.contains("too-busy") {
+                "Wikimedia Commons is busy right now. Try again in a moment.".into()
+            } else {
+                format!("Wikimedia Commons: {}", err.info)
+            });
+        }
+        let tracks = commons_tracks(body, &category, cc0_only);
+        if let Ok(mut cache) = COMMONS_CACHE.lock() {
+            if cache.len() >= 60 {
+                cache.remove(0);
+            }
+            cache.push((key, tracks.clone()));
+        }
+        return Ok(tracks);
+    }
+    unreachable!("the loop always returns")
 }
 
 // ---------------------------------------------------------------------------
@@ -700,7 +950,7 @@ pub async fn library_ensure_local(state: State<'_, AppState>, track: Track) -> R
 
     let mut req = state.http.get(url).timeout(Duration::from_secs(60));
     if url.starts_with("https://freesound.org/") {
-        if let Some(key) = state.setting("freesound_key") {
+        if let Some(key) = freesound_key() {
             req = req.header("Authorization", format!("Token {key}"));
         }
     }
@@ -737,6 +987,27 @@ mod tests {
     }
 
     #[test]
+    fn commons_licenses_are_whitelisted() {
+        for ok in ["CC0", "Public domain", "PD-self", "CC BY 4.0", "CC BY 3.0", "CC-BY-2.0"] {
+            assert!(commons_license(ok).is_some(), "{ok}");
+        }
+        for bad in ["CC BY-SA 4.0", "CC BY-SA 3.0", "CC BY-NC 2.0", "GFDL", "CC BY-ND 4.0", "Copyrighted free use", ""] {
+            assert!(commons_license(bad).is_none(), "{bad}");
+        }
+        assert_eq!(commons_license("Public domain"), Some("CC0"));
+        assert_eq!(commons_license("CC BY 4.0"), Some("CC-BY"));
+    }
+
+    #[test]
+    fn pronunciation_clips_are_skipped() {
+        assert!(is_pronunciation("File:LL-Q1860 (eng)-Arlo Barnes-whoosh.wav"));
+        assert!(is_pronunciation("File:En-us-whoosh.ogg"));
+        assert!(is_pronunciation("File:De-Haus.ogg"));
+        assert!(!is_pronunciation("File:Stomping machine.ogg"));
+        assert!(!is_pronunciation("File:Alien technology scanning device.ogg"));
+    }
+
+    #[test]
     fn index_rejects_unsafe_licenses() {
         let json = r#"{"tracks":[
             {"id":"a","title":"A","category":"SFX","license":"CC0","author":"x","url":"https://e.org/a.wav"},
@@ -748,5 +1019,36 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[1].category, "SFX");
         assert!(t[1].credit.as_deref().unwrap().contains("CC BY"));
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// Hits the real Commons API: `cargo test commons_live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn commons_live() {
+        let client = reqwest::Client::builder().user_agent("CutForge-test (https://github.com/Dufji/cutforge)").build().unwrap();
+        for (q, cat) in [("whoosh", "All"), ("", "Music"), ("explosion", "SFX"), ("", "Ambience")] {
+            let body: CommonsResponse = tauri::async_runtime::block_on(async {
+                client
+                    .get(COMMONS_API)
+                    .query(&[
+                        ("action", "query"), ("format", "json"), ("formatversion", "2"), ("generator", "search"),
+                        ("gsrsearch", commons_query(q, cat).as_str()), ("gsrnamespace", "6"), ("gsrlimit", "50"),
+                        ("prop", "imageinfo"), ("iiprop", "url|size|mime|extmetadata"),
+                        ("iiextmetadatafilter", "LicenseShortName|Artist"),
+                    ])
+                    .send().await.unwrap().json().await.unwrap()
+            });
+            let tracks = commons_tracks(body, cat, false);
+            println!("{q:?} / {cat}: {} tracks", tracks.len());
+            for t in tracks.iter().take(4) {
+                println!("   {} | {} | {} | {:.1}s | {}", t.title, t.license, t.author, t.duration, t.url.as_deref().unwrap_or(""));
+            }
+            assert!(tracks.iter().all(|t| t.license == "CC0" || t.license == "CC-BY"));
+        }
     }
 }

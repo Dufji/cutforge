@@ -27,18 +27,46 @@ fn convert_every_format() {
     if media_dir().is_none() {
         return;
     }
-    let src = work_copy("clip.mp4");
-    for (fmt, limit) in [("mp4", None), ("mp4", Some(2)), ("mov", None), ("mov_alpha", None), ("webm", None), ("wav", None), ("mp3", Some(1))] {
-        let out = convert::convert_one(&|_| {}, src.to_str().unwrap(), convert::Format::parse(fmt).unwrap(), limit)
-            .unwrap_or_else(|e| panic!("{fmt}: {e}"));
-        let info = media::probe(Path::new(&out)).unwrap();
-        let size = std::fs::metadata(&out).unwrap().len();
-        println!("{fmt:>9} {limit:?} -> {} ({:.1}s, {size} bytes, video={} {})", out, info.duration, info.has_video, info.video_codec);
-        if let Some(mb) = limit {
-            assert!(size <= mb as u64 * 1024 * 1024, "{fmt} over the {mb} MB limit");
+    let cases: &[(&str, &[&str])] = &[
+        ("clip.mp4", &[
+            "mp4", "mp4_fast", "mp4_hevc", "mov", "mov_alpha", "webm", "mkv", "avi", "gif",
+            "mp3", "wav", "m4a", "flac", "ogg", "opus", "aiff", "png", "jpg", "webp",
+        ]),
+        ("speech.wav", &["mp3", "m4a", "flac", "ogg", "opus", "aiff", "wav"]),
+        ("alpha.png", &["png", "jpg", "webp", "gif_still", "bmp", "tiff", "ico"]),
+        ("photo.heic", &["jpg", "png", "webp"]),
+    ];
+    for (name, formats) in cases {
+        let src = work_copy(name);
+        for fmt in *formats {
+            let started = std::time::Instant::now();
+            let out = convert::convert_one(&|_| {}, src.to_str().unwrap(), convert::Format::parse(fmt).unwrap(), None)
+                .unwrap_or_else(|e| panic!("{name} -> {fmt}: {e}"));
+            let size = std::fs::metadata(&out).unwrap().len();
+            let what = media::probe(Path::new(&out))
+                .map(|i| format!("{} {}x{} {:.1}s {}", i.video_codec, i.width, i.height, i.duration, i.audio_codec))
+                .unwrap_or_else(|_| "(not probed)".into());
+            println!("{name:>11} -> {fmt:<9} {size:>10} B  {what}  [{:.1}s]", started.elapsed().as_secs_f64());
+            assert!(size > 0);
         }
     }
-    println!("h264 encoder: {}", convert::h264_encoder_name());
+    // Wrong-way conversions fail with a readable message instead of a broken file.
+    let audio = work_copy("speech.wav");
+    let err = convert::convert_one(&|_| {}, audio.to_str().unwrap(), convert::Format::Mp4, None).unwrap_err();
+    assert!(err.contains("audio"), "{err}");
+    let png = work_copy("alpha.png");
+    let err = convert::convert_one(&|_| {}, png.to_str().unwrap(), convert::Format::Mp3, None).unwrap_err();
+    assert!(err.contains("image"), "{err}");
+
+    // Size limits still hold.
+    let src = work_copy("clip.mp4");
+    for (fmt, mb) in [("mp4", 2u32), ("mp4_hevc", 2), ("mp4_fast", 3), ("m4a", 1)] {
+        let out = convert::convert_one(&|_| {}, src.to_str().unwrap(), convert::Format::parse(fmt).unwrap(), Some(mb)).unwrap();
+        let size = std::fs::metadata(&out).unwrap().len();
+        println!("limit {mb} MB {fmt:<9} -> {size} B");
+        assert!(size <= mb as u64 * 1024 * 1024, "{fmt} over {mb} MB");
+    }
+    println!("h264: {}", convert::h264_encoder_name());
 }
 
 fn params() -> pacing::PauseParams {

@@ -113,6 +113,8 @@ pub struct ProbeInfo {
     pub audio_codec: String,
     pub audio_channels: u32,
     pub audio_rate: u32,
+    /// A still picture (PNG, JPG, HEIC...) rather than a video.
+    pub is_image: bool,
     #[serde(skip_serializing)]
     pub size: u64,
 }
@@ -200,7 +202,11 @@ pub fn probe(path: &Path) -> Result<ProbeInfo, String> {
             }
         }
     }
-    if info.duration <= 0.0 {
+    // Stills come through image demuxers (png_pipe, image2...) and have no duration.
+    info.is_image = info.has_video
+        && !info.has_audio
+        && (info.format_name.ends_with("_pipe") || info.format_name == "image2" || info.duration <= 0.0);
+    if info.duration <= 0.0 && !info.is_image {
         return Err("Could not read the length of this file.".into());
     }
     Ok(info)
