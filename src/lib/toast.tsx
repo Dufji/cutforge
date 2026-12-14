@@ -14,7 +14,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={show}>
       {children}
       {message && (
-        <div className="fixed bottom-4 right-4 z-50 max-w-sm px-3.5 py-2 rounded bg-zinc-900 border border-zinc-700 shadow-xl text-xs text-zinc-200">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 max-w-md pointer-events-none px-3.5 py-2 rounded bg-zinc-900 border border-zinc-700 shadow-xl text-xs text-zinc-200">
           {message}
         </div>
       )}

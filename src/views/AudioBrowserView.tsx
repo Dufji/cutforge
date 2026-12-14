@@ -207,7 +207,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
       window.clearTimeout(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipKey]);
+  }, [clipKey, wave]);
 
   const readyClip = clip && clip.key === clipKey ? clip.path : null;
 
