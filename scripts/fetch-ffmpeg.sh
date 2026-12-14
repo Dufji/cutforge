@@ -12,6 +12,17 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$DIR"
 
+# Git Bash on Windows runners has no unzip; fall back to 7-Zip or PowerShell there.
+extract_zip() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q "$1" -d "$2"
+  elif command -v 7z >/dev/null 2>&1; then
+    7z x -y -o"$2" "$1" >/dev/null
+  else
+    powershell -NoProfile -Command "Expand-Archive -Force -Path '$(cygpath -w "$1")' -DestinationPath '$(cygpath -w "$2")'"
+  fi
+}
+
 case "$TRIPLE" in
   aarch64-apple-darwin | x86_64-apple-darwin)
     ARCH=arm64
@@ -19,7 +30,7 @@ case "$TRIPLE" in
     for tool in ffmpeg ffprobe; do
       curl -fsSL -o "$TMP/$tool.zip" "https://ffmpeg.martin-riedl.de/redirect/latest/macos/$ARCH/snapshot/$tool.zip"
       mkdir -p "$TMP/$tool"
-      unzip -o -q "$TMP/$tool.zip" -d "$TMP/$tool"
+      extract_zip "$TMP/$tool.zip" "$TMP/$tool"
       bin="$(find "$TMP/$tool" -type f -name "$tool" | head -n 1)"
       cp "$bin" "$DIR/$tool-$TRIPLE"
       chmod 755 "$DIR/$tool-$TRIPLE"
@@ -27,7 +38,7 @@ case "$TRIPLE" in
     ;;
   x86_64-pc-windows-msvc)
     curl -fsSL -o "$TMP/ff.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-    unzip -q "$TMP/ff.zip" -d "$TMP"
+    extract_zip "$TMP/ff.zip" "$TMP"
     cp "$TMP"/ffmpeg-*/bin/ffmpeg.exe "$DIR/ffmpeg-$TRIPLE.exe"
     cp "$TMP"/ffmpeg-*/bin/ffprobe.exe "$DIR/ffprobe-$TRIPLE.exe"
     ;;
