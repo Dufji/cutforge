@@ -1,6 +1,6 @@
 [package]
 name = "cutforge"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local desktop utility for video editors: free SFX & music library, captions, converter and pause cutter"
 authors = ["Dufji"]
 license = "MIT"
