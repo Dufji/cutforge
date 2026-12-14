@@ -3,14 +3,17 @@ import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, CATEGORIES, MOOD_TAGS, errorText, type Folder, type Track, type Waveform } from "../lib/api";
+import { api, CATEGORIES, MOOD_TAGS, errorText, type FeedCursor, type Folder, type Track, type Waveform } from "../lib/api";
 import { formatLength, shortPath } from "../lib/format";
 import { useNativeDrag } from "../lib/nativeDrag";
 import { useToast } from "../lib/toast";
 import { RegionCanvas } from "../components/RegionCanvas";
 import { SecondaryButton, SideRail } from "../components/ui";
 
-const MAX_ROWS = 400;
+/** Rows added to the table at a time as you scroll through a long local library. */
+const RENDER_STEP = 200;
+/** Start loading more this close (px) to the bottom, so new rows are there before you are. */
+const PREFETCH_PX = 2500;
 
 function usageLabel(t: Track) {
   if (t.license === "CC0") return "No Credit Needed";
@@ -52,8 +55,17 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
   const [local, setLocal] = useState<Track[]>([]);
   const [indexTracks, setIndexTracks] = useState<Track[]>([]);
   const [onlineTracks, setOnlineTracks] = useState<Track[]>([]);
-  const [onlineStatus, setOnlineStatus] = useState<string | null>(null);
-  const [onlineSources, setOnlineSources] = useState<string[]>([]);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [feedDone, setFeedDone] = useState(false);
+  const [renderCount, setRenderCount] = useState(RENDER_STEP);
+  const listRef = useRef<HTMLDivElement>(null);
+  const feed = useRef<{ key: string; cursor: FeedCursor | null; seen: Set<string>; busy: boolean }>({
+    key: "",
+    cursor: null,
+    seen: new Set(),
+    busy: false,
+  });
   const [folders, setFolders] = useState<Folder[]>([]);
   const [indexing, setIndexing] = useState<{ done: number; total: number } | null>(null);
 
@@ -89,7 +101,6 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
   useEffect(() => {
     reloadLocal();
     api.openIndex().then(setIndexTracks).catch(() => {});
-    api.librarySettings().then((s) => setOnlineSources(s.onlineSources)).catch(() => {});
     const unChanged = listen("library-changed", () => reloadLocal());
     const unProgress = listen<{ done: number; total: number; finished: boolean }>("library-index-progress", (e) =>
       setIndexing(e.payload.finished || e.payload.total === 0 ? null : { done: e.payload.done, total: e.payload.total }),
@@ -100,31 +111,57 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
     };
   }, [reloadLocal]);
 
-  // Online sources (no account needed) are searched alongside the local list, debounced.
-  useEffect(() => {
-    const q = query.trim();
-    if (!onlineSources.length || (!q && category === "All")) {
-      setOnlineTracks([]);
-      setOnlineStatus(null);
-      return;
+  // The online feed: endless pages from Openverse for the current search + category.
+  const feedKey = `${query.trim().toLowerCase()}|${category}|${cc0Only}`;
+
+  const loadMore = useCallback(async () => {
+    const f = feed.current;
+    if (f.busy || !f.cursor) return;
+    const key = f.key;
+    f.busy = true;
+    setLoadingMore(true);
+    try {
+      // A page can be all duplicates of earlier queries; keep going a few times if so.
+      for (let tries = 0; tries < 3 && f.cursor && key === feed.current.key; tries++) {
+        const page = await api.onlinePage(query.trim(), category, cc0Only, f.cursor);
+        if (key !== feed.current.key) return;
+        f.cursor = page.next;
+        const fresh = page.tracks.filter((t) => !f.seen.has(t.id));
+        fresh.forEach((t) => f.seen.add(t.id));
+        setOnlineError(null);
+        if (fresh.length) {
+          setOnlineTracks((prev) => [...prev, ...fresh]);
+          break;
+        }
+      }
+      if (key === feed.current.key && !f.cursor) setFeedDone(true);
+    } catch (e) {
+      if (key === feed.current.key) setOnlineError(errorText(e));
+    } finally {
+      if (key === feed.current.key) {
+        f.busy = false;
+        setLoadingMore(false);
+      }
     }
-    let stale = false;
-    const id = window.setTimeout(async () => {
-      setOnlineStatus("Searching online...");
-      const searches = [api.commonsSearch(q, category, cc0Only)];
-      if (onlineSources.includes("Freesound")) searches.push(api.freesoundSearch(q, category, cc0Only));
-      const results = await Promise.allSettled(searches);
-      if (stale) return;
-      const tracks = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-      const errors = results.flatMap((r) => (r.status === "rejected" ? [errorText(r.reason)] : []));
-      setOnlineTracks(tracks);
-      setOnlineStatus(errors.length ? errors[0] : tracks.length ? null : "No online results.");
-    }, 450);
-    return () => {
-      stale = true;
-      window.clearTimeout(id);
-    };
-  }, [onlineSources, query, category, cc0Only]);
+  }, [query, category, cc0Only]);
+
+  // New search or category: start a fresh feed (debounced while typing).
+  useEffect(() => {
+    feed.current = { key: feedKey, cursor: null, seen: new Set(), busy: false };
+    setOnlineTracks([]);
+    setOnlineError(null);
+    setFeedDone(false);
+    setLoadingMore(false);
+    setRenderCount(RENDER_STEP);
+    listRef.current?.scrollTo({ top: 0 });
+    const id = window.setTimeout(() => {
+      if (feed.current.key !== feedKey) return;
+      feed.current.cursor = { stream: 0, page: 1 };
+      loadMore();
+    }, 400);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedKey]);
 
   const filtered = useMemo(() => {
     const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -132,13 +169,28 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
       if (category !== "All" && t.category !== category) return false;
       if (cc0Only && t.license === "CC-BY") return false;
       if (tags.length && !tags.some((tag) => t.tags.includes(tag))) return false;
-      if (words.length && t.source !== "Freesound" && t.source !== "Wikimedia Commons") {
+      // Online results already match the search; only local sounds are filtered by text here.
+      if (words.length && t.id.startsWith("ov:") === false) {
         const hay = `${t.title} ${t.tags.join(" ")} ${t.category} ${t.author}`.toLowerCase();
         if (!words.every((w) => hay.includes(w))) return false;
       }
       return true;
     });
   }, [local, indexTracks, onlineTracks, query, category, cc0Only, tags]);
+
+  // Infinite scroll: show more of what's loaded, and fetch more before the bottom is reached.
+  const fillList = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > PREFETCH_PX) return;
+    if (renderCount < filtered.length) setRenderCount((n) => n + RENDER_STEP);
+    else if (!onlineError) loadMore();
+  }, [renderCount, filtered.length, onlineError, loadMore]);
+
+  // Keep filling after each batch until the list reaches past the screen (tags can hide a lot).
+  useEffect(() => {
+    if (active) fillList();
+  }, [active, fillList, onlineTracks.length]);
 
   const stopPlayback = useCallback(() => {
     audioRef.current?.pause();
@@ -361,7 +413,7 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto min-h-0">
+        <div ref={listRef} onScroll={fillList} className="flex-1 overflow-y-auto min-h-0">
           <table className="w-full text-left border-collapse table-fixed">
             <thead className="sticky top-0 bg-base">
               <tr className="border-b border-line text-[11px] text-zinc-500 bg-panel/30">
@@ -373,22 +425,35 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-xs">
-              {filtered.slice(0, MAX_ROWS).map((t) => (
+              {filtered.slice(0, renderCount).map((t) => (
                 <TrackRow key={t.id} track={t} selected={t.id === selected?.id} onSelect={() => selectTrack(t)} />
               ))}
             </tbody>
           </table>
-          {filtered.length === 0 && (
-            <div className="p-6 text-center text-xs text-zinc-500">
-              {onlineStatus ?? "No sounds match. Try another word or category."}
-            </div>
-          )}
-          {filtered.length > 0 && (onlineStatus || filtered.length > MAX_ROWS) && (
-            <div className="px-4 py-2.5 text-[11px] text-zinc-500 border-t border-line">
-              {filtered.length > MAX_ROWS ? `Showing ${MAX_ROWS} of ${filtered.length.toLocaleString()} — search to narrow it down. ` : ""}
-              {onlineStatus ?? ""}
-            </div>
-          )}
+          <div className="px-4 py-3 text-[11px] text-zinc-500 border-t border-line flex items-center gap-3">
+            {onlineError ? (
+              <>
+                <span className="text-zinc-400">{onlineError}</span>
+                <button
+                  onClick={() => {
+                    setOnlineError(null);
+                    loadMore();
+                  }}
+                  className="text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                >
+                  Try again
+                </button>
+              </>
+            ) : loadingMore ? (
+              <span>Loading more sounds...</span>
+            ) : feedDone && filtered.length === 0 ? (
+              <span>No sounds match. Try another word or category.</span>
+            ) : feedDone ? (
+              <span>That's everything for this search.</span>
+            ) : (
+              <span>{filtered.length.toLocaleString()} sounds so far. Keep scrolling for more.</span>
+            )}
+          </div>
         </div>
 
         {/* Trimmer */}
@@ -542,8 +607,8 @@ export default function AudioBrowserView({ active }: { active: boolean }) {
         <div className="p-4 space-y-1.5">
           <div className="text-xs font-medium text-zinc-300">Online Sounds</div>
           <div className="text-xs text-zinc-500 leading-relaxed">
-            Searching or picking a category also looks on {onlineSources.length ? onlineSources.join(" and ") : "the web"}. No
-            account needed. Only sounds you're allowed to use in videos are shown.
+            The list keeps going as you scroll, with sounds and music from Freesound, Wikimedia Commons, Jamendo and more
+            (through Openverse). No account needed. Only sounds you're allowed to use in videos are shown.
           </div>
         </div>
       </SideRail>

@@ -22,12 +22,19 @@ export interface Track {
   tags: string[];
   license: License;
   author: string;
-  source: "Starter Pack" | "Open Index" | "Freesound" | "Wikimedia Commons" | "Your Folder";
+  /** "Starter Pack", "Your Folder", "Open Index", or the online source (Freesound, Jamendo...). */
+  source: string;
   duration: number;
   path: string | null;
   url: string | null;
   sourceUrl: string | null;
   credit: string | null;
+}
+
+/** Position in the endless online feed: which query of the chain, which page of it. */
+export interface FeedCursor {
+  stream: number;
+  page: number;
 }
 
 export interface Folder {
@@ -75,11 +82,8 @@ export const api = {
   addFolder: (path: string) => invoke<number>("library_add_folder", { path }),
   removeFolder: (id: number) => invoke<void>("library_remove_folder", { id }),
   openIndex: () => invoke<Track[]>("library_open_index"),
-  librarySettings: () => invoke<{ onlineSources: string[] }>("library_settings"),
-  freesoundSearch: (query: string, category: string, cc0Only: boolean) =>
-    invoke<Track[]>("freesound_search", { query, category, cc0Only }),
-  commonsSearch: (query: string, category: string, cc0Only: boolean) =>
-    invoke<Track[]>("commons_search", { query, category, cc0Only }),
+  onlinePage: (query: string, category: string, cc0Only: boolean, cursor: FeedCursor) =>
+    invoke<{ tracks: Track[]; next: FeedCursor | null }>("online_page", { query, category, cc0Only, cursor }),
   ensureLocal: (track: Track) => invoke<string>("library_ensure_local", { track }),
   waveform: (path: string, buckets: number) => invoke<Waveform>("waveform_peaks", { path, buckets }),
   renderRegion: (path: string, title: string, start: number, end: number, duration: number) =>
